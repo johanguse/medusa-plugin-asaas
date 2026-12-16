@@ -1,0 +1,9 @@
+node_modules/
+.medusa/
+dist/
+coverage/
+.env
+.env.local
+.env.*.local
+*.tgz
+.DS_Store

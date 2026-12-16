@@ -1,0 +1,78 @@
+{
+  "name": "medusa-plugin-asaas",
+  "version": "0.1.0",
+  "description": "Asaas payment provider plugin for MedusaJS v2 (PIX, Boleto, Credit Card, Hosted Checkout)",
+  "keywords": [
+    "medusa",
+    "medusa-v2",
+    "medusa-plugin",
+    "medusa-plugin-integration",
+    "medusa-plugin-payment",
+    "asaas",
+    "pix",
+    "boleto",
+    "brazil"
+  ],
+  "homepage": "https://github.com/johanguse/medusa-plugin-asaas#readme",
+  "bugs": {
+    "url": "https://github.com/johanguse/medusa-plugin-asaas/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/johanguse/medusa-plugin-asaas.git"
+  },
+  "funding": [
+    "https://github.com/sponsors/johanguse",
+    "https://buymeacoffee.com/johanguse"
+  ],
+  "license": "MIT",
+  "exports": {
+    "./package.json": "./package.json",
+    "./providers/*": "./.medusa/server/src/providers/*/index.js",
+    "./admin": {
+      "import": "./.medusa/server/src/admin/index.mjs",
+      "require": "./.medusa/server/src/admin/index.js",
+      "default": "./.medusa/server/src/admin/index.js"
+    },
+    "./*": "./.medusa/server/src/*.js"
+  },
+  "files": [
+    ".medusa/server"
+  ],
+  "scripts": {
+    "build": "medusa plugin:build",
+    "dev": "medusa plugin:develop",
+    "typecheck": "tsc --noEmit && tsc -p src/admin/tsconfig.json --noEmit",
+    "test:unit": "jest --testPathPattern='src/.*\\.spec\\.ts$'",
+    "test:integration": "medusa plugin:build && TEST_TYPE=integration:http NODE_OPTIONS=--experimental-vm-modules jest --testPathPattern='integration-tests/.*\\.spec\\.ts$' --runInBand --forceExit",
+    "test:sandbox": "jest --testPathPattern='src/providers/asaas/__tests__/sandbox\\.smoke\\.ts$'",
+    "test": "npm run test:unit",
+    "prepublishOnly": "npm run build"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "@medusajs/framework": "^2.18.0",
+    "@medusajs/medusa": "^2.18.0"
+  },
+  "devDependencies": {
+    "@medusajs/admin-sdk": "^2.10.0",
+    "@medusajs/cli": "^2.10.0",
+    "@medusajs/framework": "^2.10.0",
+    "@medusajs/js-sdk": "^2.10.0",
+    "@medusajs/medusa": "^2.10.0",
+    "@medusajs/test-utils": "^2.24.1",
+    "@medusajs/ui": "^4.0.0",
+    "@swc/core": "^1.16.31",
+    "@swc/jest": "^0.2.39",
+    "@tanstack/react-query": "^5.60.0",
+    "@types/jest": "^29.5.14",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "jest": "^29.7.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.6.3"
+  }
+}
