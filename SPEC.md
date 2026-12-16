@@ -379,7 +379,7 @@ Implemented on `AsaasBaseProvider` to integrate registered Medusa Customers with
 | **`createAccountHolder(input)`** | Same lookup as `initiatePayment` | Medusa calls it for every logged-in customer, without the checkout `data`. Returns `{}` (no account holder) if the CPF/CNPJ isn't in `customer.metadata`. |
 | **`updateAccountHolder(input)`** | `PUT /v3/customers/{id}` | Syncs updated name, email, phone, address, or `cpfCnpj`. |
 | **`deleteAccountHolder(input)`** | `DELETE /v3/customers/{id}` | Soft-deletes customer in Asaas (idempotent on 404). |
-| **`savePaymentMethod(input)`** | `POST /v3/creditCard/tokenizeCreditCard` | Called by `POST /store/asaas/credit-cards`. Resolves the Asaas customer the token is bound to, and returns `{ id: token, data: { creditCardToken, creditCardNumber, creditCardBrand, customer } }`. **Production prerequisite:** tokenization enabled by the Asaas account manager (otherwise `403`). |
+| **`savePaymentMethod(input)`** | `POST /v3/creditCard/tokenizeCreditCard` | Called by `POST /store/asaas/credit-cards`. Resolves the Asaas customer the token is bound to, and returns `{ id: token, data: { creditCardToken, creditCardNumber, creditCardBrand, customer } }`. Available in production without prior approval; in the sandbox it must be turned on in the account settings. |
 | **`listPaymentMethods(input)`** | Local `account_holder.data` (Asaas does not expose a list-tokens endpoint) | Returns saved masked card metadata associated with the account holder (if tracked via Medusa's payment method storage). |
 
 ### 6.4 Status Mapping Table (`AsaasPaymentStatus` → `PaymentSessionStatus`)
@@ -611,7 +611,7 @@ ASAAS_USER_AGENT=MyMedusaStore/1.0.0
 ### 12.2 Production Go-Live Checklist (for Consuming Stores)
 1. **Environment & Key Parity:** `ASAAS_API_KEY` starts with `$aact_prod_`, `ASAAS_ENVIRONMENT="production"`, smoke test `GET /v3/customers?limit=1` passes, and `User-Agent` header is set.
 2. **Account Commercial Approval:** 100% of business details approved in Asaas (required before `CREDIT_CARD` charges work — avoids `invalid_billingType`).
-3. **Tokenization Enablement (if using transparent saved cards):** Confirmed enabled in Production by Asaas account manager (`POST /v3/creditCard/tokenizeCreditCard` does not return `403`).
+3. **Tokenization (if using transparent cards):** `POST /v3/creditCard/tokenizeCreditCard` works with the production key. Asaas no longer requires prior approval.
 4. **Webhook Registration & Monitoring:** Registered in Production pointing directly to `https://<domain>/hooks/payment/asaas_asaas` (HTTPS, no `301`/`302` redirects), `apiVersion: 3`, `interrupted: false`, `hasAuthToken: true`, using a dedicated on-call `email`. Periodically monitor `GET /v3/webhooks` for `interrupted === true` or `penalizedRequestsCount > 0` (15 consecutive non-200 failures pause the queue; events > 14 days are purged).
 5. **Infrastructure, WAF & Security:**
    - HTTPS + HSTS on storefront and Medusa backend; reverse-proxy timeout `>= 60s` on payment checkout routes.

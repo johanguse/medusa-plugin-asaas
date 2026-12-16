@@ -241,7 +241,7 @@ if (result.type !== "order") {
 - **Payer IP:** Asaas requires the shopper's public IP. The route takes it from the request, so call it from the browser. If you call it from your storefront's server (e.g. a Next.js server action), pass the shopper's IP as `remote_ip`. Local addresses are rejected, so pass any public IP when developing.
 - **Custom provider `id`:** if the provider's `id` in `medusa-config.ts` isn't `asaas`, also pass `provider_id: "pp_asaas-credit-card_<id>"`.
 - **Card testing:** bots use routes like this one to test stolen cards. It requires an open cart, but add a rate limit to `/store/asaas/credit-cards` in your proxy or WAF too.
-- **Production:** Asaas must enable tokenization for your account (ask your account manager). Until then, accept cards with `pp_asaas_asaas`.
+- **Tokenization:** available in production [without asking Asaas to enable it](https://docs.asaas.com/reference/tokenizacao-de-cartao-de-credito). In the sandbox, turn it on in **User menu → Minha conta → Configurações → Sandbox**.
 
 > **PCI-DSS Notice:** Card data goes through your backend on its way to Asaas, which keeps it in PCI scope (typically SAQ A-EP / SAQ D; confirm with a QSA) and requires HTTPS (missing SSL risks account suspension). Make sure your proxy, WAF, and APM don't log request bodies. To minimize the scope, enable only `pp_asaas_asaas` (Hosted Invoice), `pp_asaas-pix_asaas`, and `pp_asaas-boleto_asaas`.
 
