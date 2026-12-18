@@ -18,8 +18,6 @@ export function mapAsaasStatusToMedusa(asaasStatus?: string | null): PaymentSess
     case "RECEIVED":
     case "RECEIVED_IN_CASH":
       return "captured"
-    case "OVERDUE":
-      return "error"
     case "DELETED":
     case "REFUNDED":
     case "REFUND_REQUESTED":
@@ -27,6 +25,8 @@ export function mapAsaasStatusToMedusa(asaasStatus?: string | null): PaymentSess
     case "CHARGEBACK_REQUESTED":
     case "CHARGEBACK_DISPUTE":
       return "canceled"
+    // An overdue charge can still be paid. The expiry job decides when to stop waiting.
+    case "OVERDUE":
     case "PENDING":
     case "AWAITING_RISK_ANALYSIS":
     case "DUNNING_REQUESTED":
@@ -55,7 +55,6 @@ export function mapAsaasWebhookEventToAction(event?: string | null): PaymentActi
     case "PAYMENT_CREDIT_CARD_CAPTURE_REFUSED":
     case "PAYMENT_REPROVED_BY_RISK_ANALYSIS":
       return PaymentActions.FAILED
-    case "PAYMENT_OVERDUE":
     case "PAYMENT_DELETED":
       return PaymentActions.CANCELED
     default:

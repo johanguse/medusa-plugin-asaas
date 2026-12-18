@@ -255,6 +255,7 @@ Merchants can enable only the methods they want per Region (e.g., PIX + Credit C
 | `minInstallmentValue` | `number` | No | `5` | Number `>= 5` (BRL). Minimum value per installment (Asaas floor is R$ 5.00). |
 | `defaultTimeoutMs` | `number` | No | `15000` | Timeout in ms (`5000..60000`) for `GET`, PIX, Boleto, and customer calls. |
 | `cardTimeoutMs` | `number` | No | `60000` | Timeout in ms (`>= 60000` enforced) for Credit Card calls (`POST /v3/payments` with a card token, captures, refunds, `tokenizeCreditCard`), per Asaas official minimum 60s requirement. |
+| `remoteIpSecret` | `string` | No | - | Lets a storefront server pass `remote_ip` to `POST /store/asaas/credit-cards` with this secret in the `x-asaas-remote-ip-secret` header. Without it, the request IP is used. |
 | `notificationDisabled` | `boolean` | No | `false` | Passed on Asaas customer creation. Recommended `true` when Medusa sends its own transactional emails, or `false` if relying on Asaas to email `invoiceUrl`/Boleto reminders. |
 
 ---
@@ -361,11 +362,11 @@ export interface AsaasSessionData {
 
 | Method | Asaas API Call(s) | Behavior & Return Contract |
 | :--- | :--- | :--- |
-| **`initiatePayment(input)`** | **PIX / Boleto / Hosted:**<br>1. Resolve/create Asaas Customer<br>2. `POST /v3/payments` (with `externalReference: session_id`). After a timeout or `5xx`, look it up by `externalReference`<br>3. `GET .../pixQrCode` or `GET .../identificationField`. If it fails, delete the charge<br><br>**Credit Card:** none, or the customer lookup if `asaas_customer_id` is missing | - Validates `currency_code === "brl"` and rejects raw card data on every provider.<br>- **Explicit field whitelisting:** never spread `input.data` into the Asaas request.<br>- **Credit Card:** validates installments and `remote_ip`, and stores the token. Sets every field that decides what is charged explicitly (`id: null`, `value`, `external_reference`...), because Medusa merges the shopper's input into the stored data.<br>- `due_date` can only bring the default due date forward, since shoppers control it.<br>- Sets `expires_at` for the expiry job. |
+| **`initiatePayment(input)`** | **PIX / Boleto / Hosted:**<br>1. Resolve/create Asaas Customer<br>2. `POST /v3/payments` (with `externalReference: session_id`). After a timeout or `5xx`, look it up by `externalReference`<br>3. `GET .../pixQrCode` or `GET .../identificationField`. If it fails, delete the charge<br><br>**Credit Card:** none | - Validates `currency_code === "brl"` and rejects raw card data on every provider.<br>- **Explicit field whitelisting:** never spread `input.data` into the Asaas request.<br>- **Credit Card:** validates installments, `remote_ip`, and the `card_signature` that ties the token to its customer and IP, and stores them. Sets every field that decides what is charged explicitly (`id: null`, `value`, `external_reference`...), because Medusa merges the shopper's input into the stored data.<br>- `due_date` can only bring the default due date forward, since shoppers control it.<br>- Sets `expires_at` for the expiry job. |
 | **`updatePayment(input)`** | `PUT /v3/payments/{id}` (if still `PENDING` and value/dueDate changed) OR `DELETE /v3/payments/{id}` + re-create if billing type or installment count changed | - Updates Asaas charge when cart total changes (e.g., shipping or promo applied).<br>- **CRITICAL `PUT` gotcha:** Omit `split`, `interest`, and `fine` from `PUT` bodies when unchanged — sending `[]` or `{}` overwrites the Asaas account's global defaults or disables splits.<br>- Refreshes PIX QR Code / Boleto barcode if amount changed.<br>- If charge is already `CONFIRMED`/`RECEIVED`/`AUTHORIZED`, throws `MedusaError.Types.NOT_ALLOWED`. |
-| **`authorizePayment(input)`** | **PIX / Boleto / Hosted:** `GET /v3/payments/{id}`<br><br>**Credit Card:** `GET /v3/payments?externalReference={session_id}`, then `POST /v3/payments` with the token if there is no charge yet | - **Credit Card:** Charges the card, or holds its limit with `authorizeOnly: true`. Returns `captured`, `authorized`, or `pending` (`AWAITING_RISK_ANALYSIS`), and clears the token. Installments send `installmentCount` + `totalValue`, and single payments only `value`.<br>- **PIX / Boleto / Hosted:** `captured` if paid. If `PENDING`, `pending_authorization` or `pending` depending on `asyncOrderPlacement`. |
+| **`authorizePayment(input)`** | **PIX / Boleto / Hosted:** `GET /v3/payments/{id}`<br><br>**Credit Card:** `GET /v3/payments?externalReference={session_id}`, then `POST /v3/payments` with the token if there is no charge yet | - **Credit Card:** Charges the card, or holds its limit with `authorizeOnly: true`. Returns `captured`, `authorized`, or `pending` (`AWAITING_RISK_ANALYSIS`), and clears the token. Finishes within 95s, including the check after a timeout, because Medusa's cart completion lock expires after 2 minutes and a retried completion would charge again; with too little time left it charges nothing. Installments send `installmentCount` + `totalValue`, and single payments only `value`.<br>- **PIX / Boleto / Hosted:** `captured` if paid. If `PENDING`, `pending_authorization` or `pending` depending on `asyncOrderPlacement`. |
 | **`capturePayment(input)`** | `POST /v3/payments/{id}/captureAuthorizedPayment` for each `AUTHORIZED` charge (one per installment) | Re-reads each installment first, since capturing one may capture the others. No-op if already captured. Throws `NOT_ALLOWED` for unpaid PIX/Boleto. |
-| **`refundPayment(input)`** | 1. `GET /v3/payments/{id}` (and `GET /v3/installments/{id}` for installments) to verify the refundable balance<br>2. `POST /v3/payments/{id}/refund`, `POST /v3/installments/{id}/refund`, or `POST /v3/payments/{id}/bankSlip/refund` | - Full and partial refunds for PIX and Credit Card; full only for Boleto.<br>- The `description` carries Medusa's refund ID, to recognize a refund that was already sent (installment refunds have no description).<br>- After a timeout or `5xx`, checks whether the refund went through before reporting a failure.<br>- **Boleto:** returns `boleto.refund_request_url`, which the shopper must open to inform their bank account.<br>- Refunding a PIX right after receiving it can return `400` for insufficient balance, as Asaas doesn't return its fees. |
+| **`refundPayment(input)`** | 1. `GET /v3/payments/{id}` (and `GET /v3/installments/{id}` for installments) to verify the refundable balance<br>2. `POST /v3/payments/{id}/refund`, `POST /v3/installments/{id}/refund`, or `POST /v3/payments/{id}/bankSlip/refund` | - Full and partial refunds for PIX and Credit Card; full only for Boleto.<br>- The `description` carries Medusa's refund ID, to recognize a refund that was already sent (installment refunds have no description).<br>- After a timeout or `5xx`, checks whether the refund went through before reporting a failure.<br>- A retry gets a new Medusa refund ID, so before refunding, a refund that Medusa gave up on but Asaas applied is taken as this one instead of refunding twice, and `asaas.attention_required` is emitted. It's identified with Medusa's refund records, read from the Payment Module's `refundService` (a refund still pending in Medusa is a concurrent one, not a lost one): by the key in the description, or for installment plans, which Asaas splits across installments, by comparing totals. Without those records it falls back to the refunds in the payment's `data`.<br>- **Boleto:** returns `boleto.refund_request_url`, which the shopper must open to inform their bank account.<br>- Refunding a PIX right after receiving it can return `400` for insufficient balance, as Asaas doesn't return its fees. |
 | **`cancelPayment(input)`** | `GET /v3/payments/{id}`, then:<br>- `PENDING`/`OVERDUE`: `DELETE /v3/payments/{id}`<br>- `AUTHORIZED`: `POST /v3/payments/{id}/refund` for each held charge (NOT `DELETE`) | - Idempotent if the charge was already deleted or fully refunded.<br>- Otherwise throws `NOT_ALLOWED` with code `payment_session_already_paid`. |
 | **`deletePayment(input)`** | Same as `cancelPayment` | Called when the shopper switches payment methods or changes the cart. Decides on the live status, never on the stored one. The error code makes Medusa 2.24+ keep the session and the cart as they are. |
 | **`retrievePayment(input)`** | `GET /v3/payments/{id}` | Fetches full live payment state from Asaas (including `refunds[]`, `chargeback`, `creditCard` masked metadata) and merges sanitized fields into `data`. |
@@ -379,7 +380,7 @@ Implemented on `AsaasBaseProvider` to integrate registered Medusa Customers with
 | **`createAccountHolder(input)`** | Same lookup as `initiatePayment` | Medusa calls it for every logged-in customer, without the checkout `data`. Returns `{}` (no account holder) if the CPF/CNPJ isn't in `customer.metadata`. |
 | **`updateAccountHolder(input)`** | `PUT /v3/customers/{id}` | Syncs updated name, email, phone, address, or `cpfCnpj`. |
 | **`deleteAccountHolder(input)`** | `DELETE /v3/customers/{id}` | Soft-deletes customer in Asaas (idempotent on 404). |
-| **`savePaymentMethod(input)`** | `POST /v3/creditCard/tokenizeCreditCard` | Called by `POST /store/asaas/credit-cards`. Resolves the Asaas customer the token is bound to, and returns `{ id: token, data: { creditCardToken, creditCardNumber, creditCardBrand, customer } }`. Available in production without prior approval; in the sandbox it must be turned on in the account settings. |
+| **`savePaymentMethod(input)`** | `POST /v3/creditCard/tokenizeCreditCard` | Called by `POST /store/asaas/credit-cards`. Resolves the Asaas customer the token is bound to, and returns `{ id: token, data: { creditCardToken, creditCardNumber, creditCardBrand, customer, signature } }`. `signature` is an HMAC (keyed with the API key) of the token, customer, and payer IP, returned to the storefront as `card_signature`. Available in production without prior approval; in the sandbox it must be turned on in the account settings. |
 | **`listPaymentMethods(input)`** | Local `account_holder.data` (Asaas does not expose a list-tokens endpoint) | Returns saved masked card metadata associated with the account holder (if tracked via Medusa's payment method storage). |
 
 ### 6.4 Status Mapping Table (`AsaasPaymentStatus` → `PaymentSessionStatus`)
@@ -391,7 +392,7 @@ Implemented on `AsaasBaseProvider` to integrate registered Medusa Customers with
 | `AUTHORIZED` | `authorized` | Pre-authorized CC funds reserved |
 | `CONFIRMED` | `captured` | Payment confirmed (CC settled / awaiting transfer) |
 | `RECEIVED`, `RECEIVED_IN_CASH` | `captured` | Funds received |
-| `OVERDUE` | `error` | Past due date without payment |
+| `OVERDUE` | `pending` | Past due date without payment, but still payable. The expiry job decides when to stop waiting |
 | `REFUNDED`, `REFUND_REQUESTED`, `REFUND_IN_PROGRESS`, `CHARGEBACK_REQUESTED`, `CHARGEBACK_DISPUTE` | `canceled` | Reversed/disputed |
 | `DELETED` | `canceled` | Removed/voided |
 | `DUNNING_REQUESTED`, `DUNNING_RECEIVED`, `AWAITING_CHARGEBACK_REVERSAL` | `pending` | Recovery/dispute flow |
@@ -399,6 +400,8 @@ Implemented on `AsaasBaseProvider` to integrate registered Medusa Customers with
 ---
 
 ## 7. Webhooks, Security & Idempotency
+
+> **Problems that need a person** (chargebacks, refused refunds, charges that couldn't be deleted, refunds recorded without refunding again) emit `asaas.attention_required` with `{ key, title, description, order_id?, payment_session_id?, asaas_payment_id? }`. A subscriber turns it into an Admin notification on the `feed` channel, deduplicated with `key` as its `idempotency_key`.
 
 ### 7.1 Endpoint & Configuration
 Medusa v2 automatically exposes the built-in payment webhook route:
@@ -436,9 +439,9 @@ Inside `getWebhookActionAndData(payload)`:
 | `PAYMENT_RECEIVED` | `PaymentActions.SUCCESSFUL` (`captured`) | `{ session_id, amount: new BigNumber(payment.value) }` |
 | `PAYMENT_CREDIT_CARD_CAPTURE_REFUSED` | `PaymentActions.FAILED` | `{ session_id, amount: new BigNumber(payment.value) }` |
 | `PAYMENT_REPROVED_BY_RISK_ANALYSIS` | `PaymentActions.FAILED` | `{ session_id, amount: new BigNumber(payment.value) }` |
-| `PAYMENT_OVERDUE` | `PaymentActions.CANCELED` *(ignored by Medusa: the expiry job cancels the order)* | `{ session_id, amount: new BigNumber(payment.value) }` |
+| `PAYMENT_OVERDUE` | `PaymentActions.NOT_SUPPORTED` *(the charge is still payable: the expiry job cancels the order)* | — |
 | `PAYMENT_DELETED` | `PaymentActions.CANCELED` | `{ session_id, amount: new BigNumber(payment.value) }` |
-| `PAYMENT_CHARGEBACK_REQUESTED`, `PAYMENT_CHARGEBACK_DISPUTE`, `PAYMENT_AWAITING_CHARGEBACK_REVERSAL` | `PaymentActions.NOT_SUPPORTED` *(structured warning log with `payment.id`, `session_id`, `chargeback.status`, `chargeback.reason` — never expose raw enum to end users)* | — |
+| `PAYMENT_CHARGEBACK_REQUESTED`, `PAYMENT_CHARGEBACK_DISPUTE`, `PAYMENT_AWAITING_CHARGEBACK_REVERSAL` | `PaymentActions.NOT_SUPPORTED` *(a subscriber stores `chargeback` in the payment\'s `data` and emits `asaas.attention_required`)* | — |
 | `PAYMENT_REFUNDED`, `PAYMENT_PARTIALLY_REFUNDED`, `PAYMENT_REFUND_IN_PROGRESS`, `PAYMENT_REFUND_DENIED` | `PaymentActions.NOT_SUPPORTED` *(structured log; read `payment.refunds[]` on retrieval/reconciliation)* | — |
 | `PAYMENT_CREATED`, `PAYMENT_UPDATED`, `PAYMENT_AWAITING_RISK_ANALYSIS`, `PAYMENT_APPROVED_BY_RISK_ANALYSIS`, `PAYMENT_BANK_SLIP_CANCELLED`, `PAYMENT_BANK_SLIP_VIEWED`, `PAYMENT_CHECKOUT_VIEWED`, `ACCESS_TOKEN_*`, or any unknown future event | `PaymentActions.NOT_SUPPORTED` | — |
 
@@ -501,9 +504,8 @@ Documented in `README.md` using `@medusajs/js-sdk` (following `building-storefro
        cpf_cnpj: "12345678909",
        // For credit card:
        // installment_count: 3,
-       // credit_card: { holderName, number, expiryMonth, expiryYear, ccv },
-       // credit_card_holder_info: { name, email, cpfCnpj, postalCode, addressNumber, phone },
-       // remote_ip: clientIp,
+       // ...session_data returned by POST /store/asaas/credit-cards, unchanged
+       // (credit_card_token, asaas_customer_id, remote_ip, card_signature)
      },
    })
    ```

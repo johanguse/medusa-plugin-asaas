@@ -7,7 +7,7 @@ describe("status-mapper", () => {
     expect(mapAsaasStatusToMedusa("CONFIRMED")).toBe("captured")
     expect(mapAsaasStatusToMedusa("RECEIVED")).toBe("captured")
     expect(mapAsaasStatusToMedusa("RECEIVED_IN_CASH")).toBe("captured")
-    expect(mapAsaasStatusToMedusa("OVERDUE")).toBe("error")
+    expect(mapAsaasStatusToMedusa("OVERDUE")).toBe("pending")
     expect(mapAsaasStatusToMedusa("DELETED")).toBe("canceled")
     expect(mapAsaasStatusToMedusa("REFUNDED")).toBe("canceled")
     expect(mapAsaasStatusToMedusa("CHARGEBACK_REQUESTED")).toBe("canceled")
@@ -26,7 +26,7 @@ describe("status-mapper", () => {
     expect(mapAsaasWebhookEventToAction("PAYMENT_REPROVED_BY_RISK_ANALYSIS")).toBe(
       PaymentActions.FAILED
     )
-    expect(mapAsaasWebhookEventToAction("PAYMENT_OVERDUE")).toBe(PaymentActions.CANCELED)
+    expect(mapAsaasWebhookEventToAction("PAYMENT_OVERDUE")).toBe(PaymentActions.NOT_SUPPORTED)
     expect(mapAsaasWebhookEventToAction("PAYMENT_DELETED")).toBe(PaymentActions.CANCELED)
     expect(mapAsaasWebhookEventToAction("PAYMENT_CREATED")).toBe(PaymentActions.NOT_SUPPORTED)
     expect(mapAsaasWebhookEventToAction("UNKNOWN_FUTURE_EVENT")).toBe(

@@ -170,7 +170,15 @@ async function safeParseJson(res: Response): Promise<unknown> {
 
 type HttpMethod = "GET" | "POST" | "PUT" | "DELETE"
 
-interface InternalRequestOptions {
+/** Limits for a single call, for callers that must finish within a deadline. */
+export interface AsaasRequestLimits {
+  /** Lowers the call's timeout, never raises it. */
+  maxTimeoutMs?: number
+  /** Overrides the number of attempts of a GET. */
+  maxAttempts?: number
+}
+
+interface InternalRequestOptions extends AsaasRequestLimits {
   body?: unknown
   timeoutMs?: number
   retryable?: boolean
@@ -216,9 +224,12 @@ export class AsaasClient {
     options: InternalRequestOptions
   ): Promise<T> {
     const url = `${this.baseUrl}${path.startsWith("/") ? path : `/${path}`}`
-    const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs
+    const timeoutMs = Math.min(
+      options.timeoutMs ?? this.defaultTimeoutMs,
+      options.maxTimeoutMs ?? Infinity
+    )
     const canRetry = method === "GET" && (options.retryable ?? true)
-    const maxAttempts = canRetry ? this.maxGetRetries : 1
+    const maxAttempts = canRetry ? (options.maxAttempts ?? this.maxGetRetries) : 1
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       // CRITICAL: Never send a body or Content-Type on GET/DELETE (Asaas returns 403 on GET with body)
@@ -346,9 +357,11 @@ export class AsaasClient {
 
   async createPayment(
     payload: AsaasCreatePaymentRequest,
-    isCardTransaction = false
+    isCardTransaction = false,
+    limits: AsaasRequestLimits = {}
   ): Promise<AsaasPaymentResponse> {
     return this.request<AsaasPaymentResponse>("POST", "/payments", {
+      ...limits,
       body: payload,
       timeoutMs: isCardTransaction ? this.cardTimeoutMs : this.defaultTimeoutMs,
     })
@@ -365,13 +378,16 @@ export class AsaasClient {
     )
   }
 
-  async listPayments(params: {
-    externalReference?: string
-    customer?: string
-    status?: string
-    limit?: number
-    offset?: number
-  }): Promise<AsaasListResponse<AsaasPaymentResponse>> {
+  async listPayments(
+    params: {
+      externalReference?: string
+      customer?: string
+      status?: string
+      limit?: number
+      offset?: number
+    },
+    limits: AsaasRequestLimits = {}
+  ): Promise<AsaasListResponse<AsaasPaymentResponse>> {
     const qs = new URLSearchParams()
     if (params.externalReference) qs.set("externalReference", params.externalReference)
     if (params.customer) qs.set("customer", params.customer)
@@ -379,7 +395,11 @@ export class AsaasClient {
     if (params.limit !== undefined) qs.set("limit", String(Math.min(params.limit, 100)))
     if (params.offset !== undefined) qs.set("offset", String(params.offset))
     const suffix = qs.toString() ? `?${qs.toString()}` : ""
-    return this.request<AsaasListResponse<AsaasPaymentResponse>>("GET", `/payments${suffix}`)
+    return this.request<AsaasListResponse<AsaasPaymentResponse>>(
+      "GET",
+      `/payments${suffix}`,
+      limits
+    )
   }
 
   async updatePayment(

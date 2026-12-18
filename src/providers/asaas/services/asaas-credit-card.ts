@@ -12,13 +12,22 @@ import {
 } from "../types/asaas-api"
 import { AsaasCheckoutInputData, AsaasSessionData } from "../types/session-data"
 import { AsaasBaseProvider } from "../core/asaas-base"
-import { resolveOrCreateAsaasCustomer } from "../core/customer-resolver"
 import { mapAsaasErrorToMedusaError } from "../core/error-mapper"
 import { extractCheckoutInputData, toSessionData } from "../core/session-mapper"
 import { mapAsaasStatusToMedusa } from "../core/status-mapper"
 import { toAsaasAmount } from "../utils/amounts"
+import { isValidCardSessionSignature } from "../utils/card-session"
 import { formatDueDate } from "../utils/dates"
 import { isValidRemoteIp } from "../utils/remote-ip"
+
+/**
+ * How long charging the card may take. Medusa's cart completion lock expires after 2 minutes, and
+ * a completion retried after that would charge the card again while the first charge is pending.
+ */
+const AUTHORIZE_BUDGET_MS = 95_000
+
+/** Limits of the lookup for an existing charge, so the charge itself keeps most of the budget. */
+const CHARGE_LOOKUP_LIMITS = { maxTimeoutMs: 10_000, maxAttempts: 2 }
 
 /**
  * Transparent Credit Card payment provider (`pp_asaas-credit-card_asaas`).
@@ -117,16 +126,8 @@ export class AsaasCreditCardProviderService extends AsaasBaseProvider {
             "The payer's public IP is required in `remote_ip` (never a server, private, or loopback address)."
           )
         }
-        customerId =
-          checkoutData.asaas_customer_id ??
-          (
-            await resolveOrCreateAsaasCustomer({
-              client: this.client_,
-              context: input.context,
-              inputData: checkoutData,
-              notificationDisabled: this.options_.notificationDisabled,
-            })
-          ).id
+        this.assertSignedCard(checkoutData)
+        customerId = checkoutData.asaas_customer_id!
       }
 
       // Medusa stores the shopper's input along with this, so every field that decides what is
@@ -143,6 +144,7 @@ export class AsaasCreditCardProviderService extends AsaasBaseProvider {
         credit_card_token: checkoutData.credit_card_token ?? null,
         asaas_customer_id: customerId,
         remote_ip: checkoutData.remote_ip?.trim() ?? null,
+        card_signature: checkoutData.card_signature ?? null,
         installment_count: installments ?? null,
         credit_card: {
           installment_count: installments,
@@ -167,7 +169,10 @@ export class AsaasCreditCardProviderService extends AsaasBaseProvider {
         )
       }
 
-      const payment = (await this.charges_.find(sessionId)) ?? (await this.chargeCard(existing, sessionId))
+      const deadline = Date.now() + AUTHORIZE_BUDGET_MS
+      const payment =
+        (await this.charges_.find(sessionId, CHARGE_LOOKUP_LIMITS)) ??
+        (await this.chargeCard(existing, sessionId, deadline))
 
       return {
         status: mapAsaasStatusToMedusa(payment.status),
@@ -176,6 +181,7 @@ export class AsaasCreditCardProviderService extends AsaasBaseProvider {
           credit_card_token: null,
           asaas_customer_id: null,
           remote_ip: null,
+          card_signature: null,
         },
       }
     } catch (err) {
@@ -183,9 +189,20 @@ export class AsaasCreditCardProviderService extends AsaasBaseProvider {
     }
   }
 
+  /** The card fields must be the ones `POST /store/asaas/credit-cards` returned, unchanged. */
+  protected assertSignedCard(data: AsaasCheckoutInputData): void {
+    if (!isValidCardSessionSignature(this.options_.apiKey, data, data.card_signature)) {
+      throw new MedusaError(
+        MedusaError.Types.INVALID_DATA,
+        "The card's `credit_card_token`, `asaas_customer_id`, `remote_ip`, and `card_signature` must be the `session_data` returned by POST /store/asaas/credit-cards, unchanged."
+      )
+    }
+  }
+
   protected async chargeCard(
     data: Partial<AsaasSessionData>,
-    sessionId: string
+    sessionId: string,
+    deadline: number
   ): Promise<AsaasPaymentResponse> {
     const checkoutData = extractCheckoutInputData(data)
     if (!checkoutData.credit_card_token || !checkoutData.asaas_customer_id || !data.value) {
@@ -194,6 +211,7 @@ export class AsaasCreditCardProviderService extends AsaasBaseProvider {
         "No card to charge. Tokenize it with POST /store/asaas/credit-cards and create the payment session again with its `credit_card_token`."
       )
     }
+    this.assertSignedCard(checkoutData)
 
     return this.charges_.create(
       this.buildPaymentCreatePayload(
@@ -203,7 +221,7 @@ export class AsaasCreditCardProviderService extends AsaasBaseProvider {
         sessionId
       ),
       sessionId,
-      true
+      { isCardTransaction: true, deadline }
     )
   }
 

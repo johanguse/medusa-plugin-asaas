@@ -43,7 +43,8 @@ describe("AsaasPixProviderService", () => {
         dueDate: "2026-12-15",
         externalReference: "payses_1",
       },
-      false
+      false,
+      expect.anything()
     )
     expect(result).toMatchObject({
       id: "pay_1",
@@ -125,10 +126,10 @@ describe("AsaasPixProviderService", () => {
 
     expect(result.id).toBe("pay_1")
     expect(client.createPayment).toHaveBeenCalledTimes(1)
-    expect(client.listPayments).toHaveBeenLastCalledWith({
-      externalReference: "payses_1",
-      limit: 100,
-    })
+    expect(client.listPayments).toHaveBeenLastCalledWith(
+      { externalReference: "payses_1", limit: 100 },
+      expect.anything()
+    )
   })
 
   it("deletes the charge when its QR code can't be fetched", async () => {
@@ -196,10 +197,9 @@ describe("AsaasPixProviderService", () => {
 
   it("stores the refunds of the payment", async () => {
     const client = createMockClient()
-    client.getPayment.mockResolvedValue(charge({ status: "RECEIVED" }))
-    client.refundPayment.mockResolvedValue(
-      charge({ status: "RECEIVED", refunds: [{ value: 40, status: "DONE" }] })
-    )
+    client.getPayment
+      .mockResolvedValueOnce(charge({ status: "RECEIVED" }))
+      .mockResolvedValueOnce(charge({ status: "RECEIVED", refunds: [{ value: 40, status: "DONE" }] }))
 
     const { data } = await new AsaasPixProviderService({}, VALID_OPTIONS, client).refundPayment({
       data: { id: "pay_1" },

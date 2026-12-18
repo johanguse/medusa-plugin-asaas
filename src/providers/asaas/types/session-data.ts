@@ -50,9 +50,11 @@ export interface AsaasSessionData {
   credit_card_token?: string | null
   asaas_customer_id?: string | null
   remote_ip?: string | null
+  card_signature?: string | null
   refunds?: Array<{
     value: number
     status: string
+    description?: string
     date_created?: string
     effective_date?: string
     end_to_end_identifier?: string
@@ -85,6 +87,8 @@ export interface AsaasCheckoutInputData {
   credit_card_token?: string
   asaas_customer_id?: string
   remote_ip?: string
+  /** Signs the card token, customer, and IP together. See `utils/card-session.ts`. */
+  card_signature?: string
   callback_success_url?: string
   callback_auto_redirect?: boolean
 }

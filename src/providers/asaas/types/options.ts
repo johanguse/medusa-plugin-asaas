@@ -92,6 +92,14 @@ export interface AsaasOptions {
    * when your Medusa store handles transactional notifications. Defaults to `false`.
    */
   notificationDisabled?: boolean
+
+  /**
+   * Lets a storefront that tokenizes cards from its server (e.g. a Next.js server action) pass
+   * the shopper's IP in `remote_ip`, by sending this secret in the `x-asaas-remote-ip-secret`
+   * header. Without it, `POST /store/asaas/credit-cards` uses the IP of the request, so a bot
+   * can't choose the IP Asaas uses for its fraud analysis. 32-255 characters, no whitespace.
+   */
+  remoteIpSecret?: string
 }
 
 export interface ResolvedAsaasOptions {

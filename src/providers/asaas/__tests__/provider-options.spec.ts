@@ -32,6 +32,12 @@ describe("validateAsaasOptions", () => {
     expect(validate({ webhookToken: VALID_OPTIONS.apiKey })).toThrow(MedusaError)
   })
 
+  it("accepts a strong remoteIpSecret, and nothing that reuses another secret", () => {
+    expect(validate({ remoteIpSecret: "a_strong_random_remote_ip_secret_of_32_plus" })).not.toThrow()
+    expect(validate({ remoteIpSecret: "too_short" })).toThrow(MedusaError)
+    expect(validate({ remoteIpSecret: VALID_OPTIONS.webhookToken })).toThrow(MedusaError)
+  })
+
   it("rejects out of range numbers", () => {
     expect(validate({ cardTimeoutMs: 30_000 })).toThrow(MedusaError)
     expect(validate({ unpaidGraceDays: -1 })).toThrow(MedusaError)

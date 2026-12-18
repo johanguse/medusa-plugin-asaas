@@ -20,6 +20,18 @@ export function constantTimeEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB)
 }
 
+/** Whether the `asaas-access-token` header of a webhook (any casing) is `webhookToken`. */
+export function hasValidWebhookToken(
+  headers: Record<string, unknown> | undefined,
+  webhookToken: string
+): boolean {
+  const entry = Object.entries(headers ?? {}).find(
+    ([key]) => key.toLowerCase() === "asaas-access-token"
+  )
+  const value = Array.isArray(entry?.[1]) ? entry[1][0] : entry?.[1]
+  return typeof value === "string" && constantTimeEqual(value, webhookToken)
+}
+
 /**
  * Processes incoming Asaas webhook events on `/hooks/payment/asaas_asaas`.
  *
@@ -35,16 +47,7 @@ export async function resolveWebhookAction(
   payload: ProviderWebhookPayload["payload"],
   { client, webhookToken, logger }: WebhookDependencies
 ): Promise<WebhookActionResult> {
-  const headers = payload.headers ?? {}
-  let receivedToken: string | undefined
-  for (const [key, val] of Object.entries(headers)) {
-    if (key.toLowerCase() === "asaas-access-token") {
-      receivedToken = Array.isArray(val) ? val[0] : typeof val === "string" ? val : undefined
-      break
-    }
-  }
-
-  if (!receivedToken || !constantTimeEqual(receivedToken, webhookToken)) {
+  if (!hasValidWebhookToken(payload.headers, webhookToken)) {
     logger?.warn?.("Rejected Asaas webhook: missing or invalid asaas-access-token header.")
     throw new MedusaError(
       MedusaError.Types.UNAUTHORIZED,

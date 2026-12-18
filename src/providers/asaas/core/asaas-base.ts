@@ -13,6 +13,7 @@ import {
   DeletePaymentOutput,
   GetPaymentStatusInput,
   GetPaymentStatusOutput,
+  IEventBusModuleService,
   InitiatePaymentInput,
   InitiatePaymentOutput,
   ListPaymentMethodsInput,
@@ -34,7 +35,7 @@ import {
   UpdatePaymentOutput,
   WebhookActionResult,
 } from "@medusajs/framework/types"
-import { AbstractPaymentProvider, MedusaError } from "@medusajs/framework/utils"
+import { AbstractPaymentProvider, MedusaError, Modules } from "@medusajs/framework/utils"
 import {
   AsaasCreatePaymentRequest,
   AsaasPaymentResponse,
@@ -47,10 +48,12 @@ import { toAsaasAmount } from "../utils/amounts"
 import { containsRawCardData } from "../utils/card-data"
 import { endOfBrazilianDay, formatDueDate, parseAsaasDateTime, toBrazilianDate } from "../utils/dates"
 import { AsaasAccountHolders } from "./account-holders"
+import { reportAttention } from "./attention"
 import { AsaasClient } from "./asaas-client"
 import { AsaasCharges } from "./charges"
 import { resolveOrCreateAsaasCustomer } from "./customer-resolver"
 import { mapAsaasErrorToMedusaError } from "./error-mapper"
+import { MedusaRefunds, RefundService } from "./medusa-refunds"
 import { resolveAsaasOptions, validateAsaasOptions } from "./provider-options"
 import { extractCheckoutInputData, toSessionData } from "./session-mapper"
 import { isPaidStatus, mapAsaasStatusToMedusa } from "./status-mapper"
@@ -58,10 +61,27 @@ import { resolveWebhookAction } from "./webhooks"
 
 type InjectedDependencies = {
   logger?: Logger
+  [Modules.EVENT_BUS]?: IEventBusModuleService
+  /** The Payment Module's internal refund records. */
+  refundService?: RefundService
+}
+
+/** A dependency of the Payment Module's container, which throws when resolving a missing one. */
+function optional<K extends keyof InjectedDependencies>(
+  container: InjectedDependencies | undefined,
+  key: K
+): InjectedDependencies[K] | undefined {
+  try {
+    return container?.[key]
+  } catch {
+    return undefined
+  }
 }
 
 export abstract class AsaasBaseProvider extends AbstractPaymentProvider<AsaasOptions> {
   protected readonly logger_?: Logger
+  protected readonly eventBus_?: IEventBusModuleService
+  protected readonly medusaRefunds_: MedusaRefunds
   protected readonly options_: ResolvedAsaasOptions
   protected readonly client_: AsaasClient
   protected readonly charges_: AsaasCharges
@@ -76,7 +96,9 @@ export abstract class AsaasBaseProvider extends AbstractPaymentProvider<AsaasOpt
   constructor(container: InjectedDependencies, options: AsaasOptions, client?: AsaasClient) {
     super(container, options)
     validateAsaasOptions(options as unknown as Record<string, unknown>)
-    this.logger_ = container?.logger
+    this.logger_ = optional(container, "logger")
+    this.eventBus_ = optional(container, Modules.EVENT_BUS)
+    this.medusaRefunds_ = new MedusaRefunds(() => optional(container, "refundService"))
     this.options_ = resolveAsaasOptions(options)
     this.client_ =
       client ??
@@ -258,11 +280,18 @@ export abstract class AsaasBaseProvider extends AbstractPaymentProvider<AsaasOpt
       } catch (err) {
         // Medusa discards the session when this fails, so nothing would track the charge, and
         // Asaas would still email it to the shopper
-        await this.client_.deletePayment(payment.id).catch((cleanupError) => {
-          this.logger_?.error?.(
-            `Could not delete Asaas payment '${payment.id}' after failing to fetch its payment details. Delete it in the Asaas dashboard. ${cleanupError}`
+        await this.client_.deletePayment(payment.id).catch((cleanupError) =>
+          reportAttention(
+            { logger: this.logger_, eventBus: this.eventBus_ },
+            {
+              key: `asaas:orphan-charge:${payment.id}`,
+              title: "Asaas charge left behind",
+              description: `Asaas charge '${payment.id}' was created for payment session '${sessionId}', which was then discarded, and it couldn't be deleted (${cleanupError}). Delete it in the Asaas dashboard, or refund it if the shopper pays.`,
+              payment_session_id: sessionId,
+              asaas_payment_id: payment.id,
+            }
           )
-        })
+        )
         throw err
       }
 
@@ -355,11 +384,26 @@ export abstract class AsaasBaseProvider extends AbstractPaymentProvider<AsaasOpt
   async refundPayment(input: RefundPaymentInput): Promise<RefundPaymentOutput> {
     try {
       const existing = input.data as Partial<AsaasSessionData> | undefined
-      const { payment, refunds, boletoRefundUrl } = await this.charges_.refund(
+      const { payment, refunds, boletoRefundUrl, recognizedExisting } = await this.charges_.refund(
         this.requirePaymentId(existing, "refund"),
         toAsaasAmount(input.amount),
-        input.context?.idempotency_key
+        {
+          key: input.context?.idempotency_key,
+          recorded: existing?.refunds,
+          medusaRefunds: this.medusaRefunds_,
+        }
       )
+      if (recognizedExisting) {
+        await reportAttention(
+          { logger: this.logger_, eventBus: this.eventBus_ },
+          {
+            key: `asaas:refund-recognized:${input.context?.idempotency_key ?? payment.id}`,
+            title: "Asaas refund recorded without refunding again",
+            description: `Asaas payment '${payment.id}' already had ${recognizedExisting.value} BRL refunded that Medusa had no record of, typically a refund that timed out and went through later. It was recorded as this refund, so nothing was refunded again. Check the refunds in the Asaas dashboard if this wasn't a retry.`,
+            asaas_payment_id: payment.id,
+          }
+        )
+      }
 
       const data = toSessionData(payment, {
         environment: this.options_.environment,

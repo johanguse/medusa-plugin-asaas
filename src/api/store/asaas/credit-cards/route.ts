@@ -1,6 +1,8 @@
 import { AuthenticatedMedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { PaymentProviderContext } from "@medusajs/framework/types"
 import { ContainerRegistrationKeys, MedusaError, Modules } from "@medusajs/framework/utils"
+import { constantTimeEqual } from "../../../../providers/asaas/core/webhooks"
+import { getAsaasProviderOptions } from "../../../../utils/asaas-provider-options"
 import { StoreTokenizeAsaasCreditCard } from "./middlewares"
 
 /**
@@ -30,8 +32,7 @@ export async function POST(
     throw new MedusaError(MedusaError.Types.NOT_ALLOWED, "The cart is already completed.")
   }
 
-  // Behind a proxy, Express reads the payer's IP from X-Forwarded-For
-  const payerIp = remote_ip ?? req.ip?.replace(/^::ffff:/, "")
+  const payerIp = resolvePayerIp(req, provider_id, remote_ip)
 
   const paymentMethod = await req.scope
     .resolve(Modules.PAYMENT)
@@ -57,12 +58,41 @@ export async function POST(
       credit_card_token: token.creditCardToken,
       asaas_customer_id: token.customer,
       remote_ip: payerIp,
+      card_signature: token.signature,
     },
     card: {
       brand: token.creditCardBrand,
       last4: token.creditCardNumber,
     },
   })
+}
+
+/**
+ * The IP Asaas analyzes for fraud. Only a server with the provider's `remoteIpSecret` may set it,
+ * otherwise a bot testing cards could pick one.
+ */
+function resolvePayerIp(
+  req: AuthenticatedMedusaRequest,
+  providerId: string,
+  remoteIp: string | undefined
+): string | undefined {
+  if (remoteIp === undefined) {
+    // Behind a proxy, Express only reads the payer's IP from X-Forwarded-For with `trust proxy`
+    return req.ip?.replace(/^::ffff:/, "")
+  }
+
+  const secret = getAsaasProviderOptions(
+    req.scope.resolve(ContainerRegistrationKeys.CONFIG_MODULE),
+    providerId
+  )?.remoteIpSecret
+  const received = req.headers["x-asaas-remote-ip-secret"]
+  if (!secret || typeof received !== "string" || !constantTimeEqual(received, secret)) {
+    throw new MedusaError(
+      MedusaError.Types.NOT_ALLOWED,
+      "`remote_ip` can only be set from a server, with the provider's `remoteIpSecret` in the `x-asaas-remote-ip-secret` header."
+    )
+  }
+  return remoteIp
 }
 
 async function getCustomerContext(

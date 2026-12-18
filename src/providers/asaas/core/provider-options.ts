@@ -88,6 +88,27 @@ export function validateAsaasOptions(options: Record<string, unknown>): void {
     )
   }
 
+  const remoteIpSecret = options.remoteIpSecret
+  if (remoteIpSecret !== undefined) {
+    if (
+      typeof remoteIpSecret !== "string" ||
+      remoteIpSecret.length < 32 ||
+      remoteIpSecret.length > 255 ||
+      /\s/.test(remoteIpSecret)
+    ) {
+      throw new MedusaError(
+        MedusaError.Types.INVALID_DATA,
+        "Asaas `remoteIpSecret` must be 32-255 characters long and contain no whitespace."
+      )
+    }
+    if (remoteIpSecret === apiKey || remoteIpSecret === webhookToken) {
+      throw new MedusaError(
+        MedusaError.Types.INVALID_DATA,
+        "Asaas `remoteIpSecret` must NOT be equal to `apiKey` or `webhookToken`."
+      )
+    }
+  }
+
   if (options.cardTimeoutMs !== undefined) {
     if (typeof options.cardTimeoutMs !== "number" || options.cardTimeoutMs < 60_000) {
       throw new MedusaError(

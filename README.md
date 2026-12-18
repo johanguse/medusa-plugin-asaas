@@ -113,6 +113,7 @@ export default defineConfig({
 | `defaultTimeoutMs` | `number` | No | `15000` | Timeout for `GET`, PIX, Boleto, and Customer calls. |
 | `cardTimeoutMs` | `number` | No | `60000` | Timeout for Credit Card calls (`>= 60000` enforced). |
 | `notificationDisabled` | `boolean` | No | `false` | Disables Asaas email/SMS notifications on newly created customers. |
+| `remoteIpSecret` | `string` | No | - | Credit Card: lets your storefront's server pass the shopper's IP as `remote_ip` to `POST /store/asaas/credit-cards`, by sending this secret in the `x-asaas-remote-ip-secret` header. 32-255 characters. |
 
 ### Enable Providers in Medusa Admin
 
@@ -225,7 +226,9 @@ const { session_data, card } = await sdk.client.fetch("/store/asaas/credit-cards
 })
 // card: { brand: "VISA", last4: "1111" }
 
-// 2. Nothing is charged yet, so the shopper can still change the cart or the payment method
+// 2. Nothing is charged yet, so the shopper can still change the cart or the payment method.
+//    Pass `session_data` unchanged: it's signed, so the card can't be charged with another
+//    customer or IP.
 await sdk.store.payment.initiatePaymentSession(cart, {
   provider_id: "pp_asaas-credit-card_asaas",
   data: { ...session_data, installment_count: 3 },
@@ -238,7 +241,7 @@ if (result.type !== "order") {
 }
 ```
 
-- **Payer IP:** Asaas requires the shopper's public IP. The route takes it from the request, so call it from the browser. If you call it from your storefront's server (e.g. a Next.js server action), pass the shopper's IP as `remote_ip`. Local addresses are rejected, so pass any public IP when developing.
+- **Payer IP:** Asaas requires the shopper's public IP for its fraud analysis. The route takes it from the request, so call it from the browser, and behind a proxy or load balancer set Express's [`trust proxy`](https://expressjs.com/en/guide/behind-proxies.html) so the request IP is the shopper's. If you call it from your storefront's server (e.g. a Next.js server action), pass the shopper's IP as `remote_ip` along with the provider's `remoteIpSecret` in the `x-asaas-remote-ip-secret` header. Never send that header from the browser. Local addresses are rejected, so pass any public IP when developing.
 - **Custom provider `id`:** if the provider's `id` in `medusa-config.ts` isn't `asaas`, also pass `provider_id: "pp_asaas-credit-card_<id>"`.
 - **Card testing:** bots use routes like this one to test stolen cards. It requires an open cart, but add a rate limit to `/store/asaas/credit-cards` in your proxy or WAF too.
 - **Tokenization:** available in production [without asking Asaas to enable it](https://docs.asaas.com/reference/tokenizacao-de-cartao-de-credito). In the sandbox, turn it on in **User menu → Minha conta → Configurações → Sandbox**.
@@ -253,6 +256,33 @@ if (result.type !== "order") {
 - **Boleto:** only full refunds. Asaas generates a page where the shopper must inform their bank account, and only then pays the refund. Send them the link shown in the order's Asaas widget. Medusa shows the refund as done from the moment it's requested, so watch for `PAYMENT_REFUND_DENIED`.
 - **Refunds made in the Asaas dashboard** aren't reflected in Medusa. Make them from the Medusa Admin.
 - **Canceling an order** deletes its unpaid charge in Asaas, or releases the card hold.
+- **Retrying a refund that timed out is safe.** If Asaas applied it after Medusa marked it failed, the retry records it instead of refunding again, and the Admin is notified.
+
+## Problems That Need You
+
+Some problems can't be fixed automatically. The plugin shows them in the Admin's notifications (the bell icon), once each, and logs them:
+
+- **Chargebacks**, with the deadline to send dispute documents. The chargeback also shows on the order's Asaas widget.
+- **Refunds Asaas refused** (`PAYMENT_REFUND_DENIED`).
+- **Charges that couldn't be deleted**, for expired payments, canceled orders, or failed checkouts, so the shopper may still pay them.
+- **Refunds recorded without refunding again**, so you can confirm it was a retry.
+
+The Admin's notifications use the Notification Module's `feed` channel, which `defineConfig` sets up by default. To alert your team elsewhere, subscribe to the `asaas.attention_required` event:
+
+```ts
+// src/subscribers/asaas-alerts.ts
+import { SubscriberArgs } from "@medusajs/framework"
+import { ASAAS_ATTENTION_REQUIRED, AsaasAttentionRequired } from "medusa-plugin-asaas/providers/asaas"
+
+export default async function ({ event }: SubscriberArgs<AsaasAttentionRequired>) {
+  // event.data: { key, title, description, order_id?, payment_session_id?, asaas_payment_id? }
+  await sendToSlack(`${event.data.title}: ${event.data.description}`)
+}
+
+export const config = { event: ASAAS_ATTENTION_REQUIRED }
+```
+
+`key` identifies the problem: the same problem can be reported again (e.g. by the expiry job every 5 minutes), so deduplicate on it.
 
 ---
 

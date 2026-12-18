@@ -1,4 +1,7 @@
-import { AsaasPaymentRefundItem, AsaasPaymentResponse } from "../types/asaas-api"
+import {
+  AsaasPaymentRefundItem,
+  AsaasPaymentResponse,
+} from "../types/asaas-api"
 import { AsaasEnvironment } from "../types/options"
 import { AsaasCheckoutInputData, AsaasSessionData } from "../types/session-data"
 
@@ -26,6 +29,7 @@ export function extractCheckoutInputData(raw?: Record<string, unknown>): AsaasCh
     out.asaas_customer_id = raw.asaas_customer_id
   }
   if (typeof raw.remote_ip === "string") out.remote_ip = raw.remote_ip
+  if (typeof raw.card_signature === "string") out.card_signature = raw.card_signature
   if (typeof raw.callback_success_url === "string") {
     out.callback_success_url = raw.callback_success_url
   }
@@ -34,6 +38,18 @@ export function extractCheckoutInputData(raw?: Record<string, unknown>): AsaasCh
   }
 
   return out
+}
+
+export function toChargebackData(
+  chargeback: NonNullable<AsaasPaymentResponse["chargeback"]>
+): NonNullable<AsaasSessionData["chargeback"]> {
+  return {
+    id: chargeback.id,
+    status: chargeback.status,
+    reason: chargeback.reason,
+    dispute_status: chargeback.disputeStatus,
+    deadline_to_send_dispute_documents: chargeback.deadlineToSendDisputeDocuments,
+  }
 }
 
 type SessionDataSources = {
@@ -98,6 +114,7 @@ export function toSessionData(
     data.refunds = refunds.map((r) => ({
       value: r.value,
       status: r.status,
+      description: r.description ?? undefined,
       date_created: r.dateCreated,
       effective_date: r.effectiveDate ?? undefined,
       end_to_end_identifier: r.endToEndIdentifier ?? undefined,
@@ -108,14 +125,7 @@ export function toSessionData(
   }
 
   if (payment.chargeback) {
-    data.chargeback = {
-      id: payment.chargeback.id,
-      status: payment.chargeback.status,
-      reason: payment.chargeback.reason,
-      dispute_status: payment.chargeback.disputeStatus,
-      deadline_to_send_dispute_documents:
-        payment.chargeback.deadlineToSendDisputeDocuments,
-    }
+    data.chargeback = toChargebackData(payment.chargeback)
   } else if (existing?.chargeback) {
     data.chargeback = existing.chargeback
   }

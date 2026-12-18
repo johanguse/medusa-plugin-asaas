@@ -15,6 +15,7 @@ import {
 import { MedusaError } from "@medusajs/framework/utils"
 import { ResolvedAsaasOptions } from "../types/options"
 import { AsaasCardTokenizationInput } from "../types/session-data"
+import { signCardSession } from "../utils/card-session"
 import { normalizeCpfCnpj } from "../utils/cpf-cnpj"
 import { isValidRemoteIp } from "../utils/remote-ip"
 import { AsaasApiError, AsaasClient } from "./asaas-client"
@@ -221,6 +222,11 @@ export class AsaasAccountHolders {
           creditCardNumber: tokenized.creditCardNumber,
           creditCardBrand: tokenized.creditCardBrand,
           customer: customer.id,
+          signature: signCardSession(this.options.apiKey, {
+            credit_card_token: tokenized.creditCardToken,
+            asaas_customer_id: customer.id,
+            remote_ip: checkoutData.remote_ip.trim(),
+          }),
         },
       }
     } catch (err) {

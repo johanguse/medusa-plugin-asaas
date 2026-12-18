@@ -102,14 +102,17 @@ medusaIntegrationTestRunner({
 
     const complete = (cartId: string) => post(`/store/carts/${cartId}/complete`)
 
-    const tokenize = (cartId: string, overrides: object = {}) =>
-      post("/store/asaas/credit-cards", {
-        cart_id: cartId,
-        cpf_cnpj: CPF,
-        remote_ip: "200.221.30.15",
-        ...RAW_CARD,
-        ...overrides,
-      })
+    // As a storefront's server does, passing the shopper's IP
+    const tokenize = (cartId: string, overrides: object = {}, headers: object = {}) =>
+      post(
+        "/store/asaas/credit-cards",
+        { cart_id: cartId, cpf_cnpj: CPF, remote_ip: "200.221.30.15", ...RAW_CARD, ...overrides },
+        {
+          ...store.storeHeaders,
+          "x-asaas-remote-ip-secret": "integration_test_remote_ip_secret_32_characters",
+          ...headers,
+        }
+      )
 
     async function payWithCard({ quantity = 1, providerId = CARD, installments = 1 } = {}) {
       const cart = await createCart(quantity)
@@ -174,6 +177,15 @@ medusaIntegrationTestRunner({
     const paymentOf = (order: any) => order.payment_collections[0].payments[0]
     const listSessions = () => container.resolve(Modules.PAYMENT).listPaymentSessions({})
     const listReservations = () => container.resolve(Modules.INVENTORY).listReservationItems({})
+
+    /** Waits for the Admin notification with this title, which subscribers create asynchronously. */
+    async function adminNotification(title: string) {
+      const notifications = await waitFor(
+        () => container.resolve(Modules.NOTIFICATION).listNotifications({ channel: "feed" }),
+        (list) => list.some((n) => n.data?.title === title)
+      )
+      return notifications.filter((n) => n.data?.title === title)
+    }
 
     async function expireSession(sessionId: string) {
       await dbConnection.raw(
@@ -264,6 +276,28 @@ medusaIntegrationTestRunner({
         expect(asaas.open).toMatchObject([{ status: "CONFIRMED", value: 200 }])
       })
 
+      it("only lets a server with the secret choose the payer's IP", async () => {
+        const cart = await createCart()
+
+        const forged = await tokenize(cart.id, {}, { "x-asaas-remote-ip-secret": "wrong" })
+        expect(forged.status).toBe(400)
+        expect(forged.data.message).toContain("remoteIpSecret")
+        expect(asaas.requests).not.toContainEqual(expect.stringContaining("tokenizeCreditCard"))
+      })
+
+      it("refuses a tokenized card whose customer or IP was changed", async () => {
+        const cart = await createCart()
+        const card = await tokenize(cart.id)
+
+        const response = await startPayment(cart.id, CARD, {
+          ...card.data.session_data,
+          remote_ip: "200.221.30.16",
+        })
+
+        expect(response.status).toBe(400)
+        expect(response.data.message).toContain("card_signature")
+      })
+
       it("finds the charge instead of charging again when Asaas times out", async () => {
         const cart = await createCart()
         const card = await tokenize(cart.id)
@@ -334,6 +368,33 @@ medusaIntegrationTestRunner({
 
         const refunded = asaas.open.flatMap((c) => c.refunds).reduce((sum, r) => sum + r.value, 0)
         expect(refunded).toBe(150)
+      })
+
+      it("recognizes a refund that went through after Medusa gave up on it", async () => {
+        const order = await payWithCard({ quantity: 2 })
+        const refund = () => admin(`/admin/payments/${paymentOf(order).id}/refund`, { amount: 50 })
+
+        asaas.late.push(/refund$/)
+        expect((await refund()).status).not.toBe(200)
+        asaas.applyLate()
+
+        // The admin retries, which creates a new Medusa refund with a new idempotency key
+        expect((await refund()).status).toBe(200)
+        expect(asaas.open[0].refunds).toHaveLength(1)
+        expect(paymentOf(await getOrder(order.id)).refunds).toMatchObject([{ amount: 50 }])
+        expect(await adminNotification("Asaas refund recorded without refunding again")).toHaveLength(1)
+
+        // It was Medusa's own records, not the payment's data, that told the refunds apart
+        const paymentModule = container.resolve(Modules.PAYMENT)
+        const [failed, retried] = await paymentModule.listRefunds(
+          { payment_id: paymentOf(order).id },
+          { withDeleted: true, order: { created_at: "ASC" } }
+        )
+        const provider = (paymentModule as any).paymentProviderService_.retrieveProvider(CARD)
+        expect(await provider.medusaRefunds_.isLive(failed.id)).toBe(false)
+        expect(await provider.medusaRefunds_.isLive(retried.id)).toBe(true)
+        // The refund in progress is live, and the failed one is left out of the total
+        expect(await provider.medusaRefunds_.othersTotal(retried.id)).toBe(0)
       })
 
       it("doesn't refund twice when the refund times out", async () => {
@@ -409,6 +470,30 @@ medusaIntegrationTestRunner({
         )
         expect(paid.summary.paid_total).toBe(100)
         expect(paymentOf(paid).captured_at).toBeTruthy()
+      })
+
+      it("shows chargebacks on the payment and in the Admin notifications, once", async () => {
+        const order = await payWithCard()
+        const charge = {
+          ...asaas.open[0],
+          chargeback: { status: "REQUESTED", reason: "ABSENCE_OF_PRINT", deadlineToSendDisputeDocuments: "2026-12-30" },
+        }
+
+        await sendWebhook("PAYMENT_CHARGEBACK_REQUESTED", charge)
+        await sendWebhook("PAYMENT_CHARGEBACK_REQUESTED", charge) // Asaas redelivers events
+
+        const updated = await waitFor(
+          () => getOrder(order.id),
+          (o) => Boolean(paymentOf(o).data.chargeback)
+        )
+        expect(paymentOf(updated).data.chargeback).toMatchObject({
+          status: "REQUESTED",
+          reason: "ABSENCE_OF_PRINT",
+        })
+        const [notification] = await adminNotification("Asaas chargeback")
+        expect(notification.data?.description).toContain(order.id)
+        await new Promise((resolve) => setTimeout(resolve, 1_000))
+        expect(await adminNotification("Asaas chargeback")).toHaveLength(1)
       })
 
       it("replies 401 to webhooks with the wrong token, so Asaas keeps the event", async () => {

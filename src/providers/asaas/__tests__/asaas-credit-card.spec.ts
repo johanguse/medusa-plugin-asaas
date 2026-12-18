@@ -2,17 +2,19 @@ import { AsaasApiError, AsaasUnknownOutcomeError } from "../core/asaas-client"
 import { AsaasCharges } from "../core/charges"
 import { AsaasCreditCardProviderService } from "../services/asaas-credit-card"
 import { AsaasOptions } from "../types/options"
+import { signCardSession } from "../utils/card-session"
 import { charge, createMockClient, listOf, VALID_OPTIONS } from "./mock-client"
 
 class TestCardProvider extends AsaasCreditCardProviderService {
   protected override readonly charges_ = new AsaasCharges(this.client_, 0)
 }
 
-const TOKENIZED = {
+const CARD = {
   credit_card_token: "token_1",
   asaas_customer_id: "cus_1",
   remote_ip: "200.221.30.15",
 }
+const TOKENIZED = { ...CARD, card_signature: signCardSession(VALID_OPTIONS.apiKey, CARD) }
 
 const cardCharge = (overrides = {}) =>
   charge({
@@ -71,6 +73,19 @@ describe("AsaasCreditCardProviderService", () => {
       await expect(initiate({ installment_count: 3 }, 25)).rejects.toThrow("below minimum allowed")
       await expect(initiate({ installment_count: 1.5 })).rejects.toThrow("positive integer")
       await expect(initiate({ ...TOKENIZED, remote_ip: "10.0.0.1" })).rejects.toThrow("remote_ip")
+    })
+
+    it("refuses a card whose customer or IP was changed after tokenizing it", async () => {
+      const { initiate } = setup()
+
+      for (const forged of [
+        { asaas_customer_id: "cus_of_someone_else" },
+        { remote_ip: "200.221.30.16" },
+        { credit_card_token: "token_2" },
+        { card_signature: undefined },
+      ]) {
+        await expect(initiate({ ...TOKENIZED, ...forged })).rejects.toThrow("unchanged")
+      }
     })
   })
 
@@ -159,6 +174,36 @@ describe("AsaasCreditCardProviderService", () => {
       await expect(provider.authorizePayment({ data: empty.data })).rejects.toThrow(
         "No card to charge"
       )
+    })
+  })
+
+  describe("charging within Medusa's cart lock", () => {
+    afterEach(() => jest.useRealTimers())
+
+    it("leaves time to check a timed-out charge before the lock expires", async () => {
+      const { client, provider, initiate } = setup()
+      client.createPayment.mockResolvedValue(cardCharge())
+      const { data } = await initiate()
+
+      await provider.authorizePayment({ data })
+
+      expect(client.listPayments.mock.calls[0][1]).toEqual({ maxTimeoutMs: 10_000, maxAttempts: 2 })
+      const { maxTimeoutMs } = client.createPayment.mock.calls[0][2]!
+      expect(maxTimeoutMs).toBeGreaterThan(70_000)
+      expect(maxTimeoutMs).toBeLessThanOrEqual(80_000)
+    })
+
+    it("charges nothing if looking for an earlier charge took most of the time", async () => {
+      jest.useFakeTimers({ now: 0, doNotFake: ["setTimeout", "setImmediate", "nextTick"] })
+      const { client, provider, initiate } = setup()
+      const { data } = await initiate()
+      client.listPayments.mockImplementation(async () => {
+        jest.setSystemTime(75_000)
+        return listOf()
+      })
+
+      await expect(provider.authorizePayment({ data })).rejects.toThrow("Nothing was charged")
+      expect(client.createPayment).not.toHaveBeenCalled()
     })
   })
 
@@ -265,6 +310,7 @@ describe("AsaasCreditCardProviderService", () => {
           creditCardNumber: "8829",
           creditCardBrand: "MASTERCARD",
           customer: "cus_1",
+          signature: signCardSession(VALID_OPTIONS.apiKey, CARD),
         },
       })
 

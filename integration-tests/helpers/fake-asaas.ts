@@ -30,6 +30,9 @@ export class FakeAsaas {
   /** Operations that are applied but whose response never arrives, e.g. "POST /payments". */
   timeouts: RegExp[] = []
   failures: RegExp[] = []
+  /** Operations that time out and that Asaas only applies on `applyLate()`, after any check. */
+  late: RegExp[] = []
+  private lateOperations: Array<() => void> = []
   private sequence = 0
 
   reset() {
@@ -39,6 +42,12 @@ export class FakeAsaas {
     this.requests = []
     this.timeouts = []
     this.failures = []
+    this.late = []
+    this.lateOperations = []
+  }
+
+  applyLate() {
+    this.lateOperations.splice(0).forEach((apply) => apply())
   }
 
   get open(): Charge[] {
@@ -61,7 +70,15 @@ export class FakeAsaas {
       return this.error("invalid_action", "Não foi possível completar a operação.")
     }
 
-    const response = this.handle(method, path, url.searchParams, init.body && JSON.parse(String(init.body)))
+    const body = init.body && JSON.parse(String(init.body))
+    const late = this.late.findIndex((l) => l.test(operation))
+    if (late >= 0) {
+      this.late.splice(late, 1)
+      this.lateOperations.push(() => this.handle(method, path, url.searchParams, body))
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError")
+    }
+
+    const response = this.handle(method, path, url.searchParams, body)
 
     const timeout = this.timeouts.findIndex((t) => t.test(operation))
     if (timeout >= 0) {

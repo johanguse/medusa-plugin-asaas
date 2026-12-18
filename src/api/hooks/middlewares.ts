@@ -4,10 +4,9 @@ import {
   MedusaResponse,
   MiddlewareRoute,
 } from "@medusajs/framework/http"
-import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
+import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
 import { constantTimeEqual } from "../../providers/asaas/core/webhooks"
-
-type PaymentProviderConfig = { id?: string; options?: { webhookToken?: unknown } }
+import { getAsaasProviderOptions } from "../../utils/asaas-provider-options"
 
 /**
  * Replies `401` to Asaas webhooks with an invalid `asaas-access-token`.
@@ -21,25 +20,17 @@ async function verifyAsaasWebhookToken(
   res: MedusaResponse,
   next: MedusaNextFunction
 ) {
-  const provider = req.params.provider.replace(/^pp_/, "")
-  if (!/^asaas[-_]/.test(provider)) {
-    return next()
-  }
-
-  const { modules } = req.scope.resolve(ContainerRegistrationKeys.CONFIG_MODULE)
-  const paymentModule = modules?.[Modules.PAYMENT] as
-    | { options?: { providers?: PaymentProviderConfig[] } }
-    | undefined
-  const config = paymentModule?.options?.providers?.find(
-    ({ id, options }) => id && provider.endsWith(`_${id}`) && options?.webhookToken
+  const options = getAsaasProviderOptions(
+    req.scope.resolve(ContainerRegistrationKeys.CONFIG_MODULE),
+    req.params.provider
   )
-  if (!config) {
-    // Medusa replies with an error when the provider doesn't exist
+  if (!options?.webhookToken) {
+    // Not an Asaas provider, or one that doesn't exist, which Medusa replies to with an error
     return next()
   }
 
   const token = req.headers["asaas-access-token"]
-  if (typeof token === "string" && constantTimeEqual(token, String(config.options?.webhookToken))) {
+  if (typeof token === "string" && constantTimeEqual(token, options.webhookToken)) {
     return next()
   }
 

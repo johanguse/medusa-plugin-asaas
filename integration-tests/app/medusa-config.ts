@@ -7,6 +7,7 @@ const ASAAS_OPTIONS = {
   apiKey: "$aact_hmlg_integration_test_key",
   environment: "sandbox",
   webhookToken: "integration_test_webhook_token_at_least_32_characters",
+  remoteIpSecret: "integration_test_remote_ip_secret_32_characters",
 }
 
 /** A Medusa application with the built plugin installed, the way the README explains. */

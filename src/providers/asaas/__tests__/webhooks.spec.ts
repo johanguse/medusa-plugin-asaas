@@ -98,10 +98,9 @@ describe("Asaas webhook handling (getWebhookActionAndData)", () => {
     expect(await amountOf({ value: 100, originalValue: null })).toBe(100)
   })
 
-  it("maps PAYMENT_AUTHORIZED, PAYMENT_OVERDUE, PAYMENT_DELETED, and refusal events accurately", async () => {
+  it("maps PAYMENT_AUTHORIZED, PAYMENT_DELETED, and refusal events accurately", async () => {
     const cases: Array<[string, PaymentActions]> = [
       ["PAYMENT_AUTHORIZED", PaymentActions.AUTHORIZED],
-      ["PAYMENT_OVERDUE", PaymentActions.CANCELED],
       ["PAYMENT_DELETED", PaymentActions.CANCELED],
       ["PAYMENT_CREDIT_CARD_CAPTURE_REFUSED", PaymentActions.FAILED],
       ["PAYMENT_REPROVED_BY_RISK_ANALYSIS", PaymentActions.FAILED],

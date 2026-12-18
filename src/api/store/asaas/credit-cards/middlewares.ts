@@ -12,7 +12,10 @@ export const StoreTokenizeAsaasCreditCard = z.strictObject({
   customer_name: z.string().optional(),
   customer_email: z.string().optional(),
   customer_phone: z.string().optional(),
-  /** Only for storefronts that call this from their server. Defaults to the IP of the request. */
+  /**
+   * Only for storefronts that call this from their server, with the provider's `remoteIpSecret`
+   * in the `x-asaas-remote-ip-secret` header. Defaults to the IP of the request.
+   */
   remote_ip: z.string().optional(),
   credit_card: z.strictObject({
     holderName: z.string().min(1),

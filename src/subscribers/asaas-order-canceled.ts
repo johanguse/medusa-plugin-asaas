@@ -1,5 +1,6 @@
 import { SubscriberArgs, SubscriberConfig } from "@medusajs/framework"
-import { ContainerRegistrationKeys, OrderWorkflowEvents } from "@medusajs/framework/utils"
+import { ContainerRegistrationKeys, Modules, OrderWorkflowEvents } from "@medusajs/framework/utils"
+import { reportAttention } from "../providers/asaas/core/attention"
 import { expireAsaasPaymentSessionWorkflow } from "../workflows/expire-asaas-payment-session"
 
 type PaymentCollection = {
@@ -40,8 +41,15 @@ export default async function asaasOrderCanceledHandler({
     try {
       await expireAsaasPaymentSessionWorkflow(container).run({ input: { session_id: session.id } })
     } catch (error) {
-      logger.error(
-        `Could not delete the Asaas charge of canceled order '${event.data.id}'. Check in the Asaas dashboard whether it was paid and needs a refund. ${error}`
+      await reportAttention(
+        { logger, eventBus: container.resolve(Modules.EVENT_BUS) },
+        {
+          key: `asaas:delete-failed:${session.id}`,
+          title: "Asaas charge of a canceled order not deleted",
+          description: `The Asaas charge of canceled order '${event.data.id}' couldn't be deleted, so the shopper may still pay it (${error}). Check in the Asaas dashboard whether it was paid and needs a refund.`,
+          order_id: event.data.id,
+          payment_session_id: session.id,
+        }
       )
     }
   }
